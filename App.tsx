@@ -6,6 +6,8 @@ import Home from './pages/Home';
 import Categories from './pages/Categories';
 import AILab from './pages/AILab';
 import Quiz from './pages/Quiz';
+import ImagineScience from './pages/ImagineScience';
+import LiveAssistant from './pages/LiveAssistant';
 
 const App: React.FC = () => {
   return (
@@ -14,9 +16,10 @@ const App: React.FC = () => {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/categories" element={<Categories />} />
+          <Route path="/imagine" element={<ImagineScience />} />
+          <Route path="/live" element={<LiveAssistant />} />
           <Route path="/ai-lab" element={<AILab />} />
           <Route path="/quiz" element={<Quiz />} />
-          {/* Add a generic category detail route logic if needed, but for now we link to the general exploration */}
           <Route path="/categories/:id" element={<AILab />} /> 
         </Routes>
       </Layout>
