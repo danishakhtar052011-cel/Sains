@@ -1,0 +1,7 @@
+{
+  "name": "SainsKita - Eksplorasi Pengetahuan Alam",
+  "description": "Platform edukasi interaktif untuk menjelajahi keajaiban alam melalui AI, kuis, dan ensiklopedia sains yang mendalam.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
