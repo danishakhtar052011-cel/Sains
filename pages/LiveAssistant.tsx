@@ -5,14 +5,14 @@ import { GoogleGenAI, Modality } from '@google/genai';
 const LiveAssistant: React.FC = () => {
   const [isActive, setIsActive] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
-  const [transcription, setTranscription] = useState<string[]>([]);
+  const [transcription, setTranscription] = useState<{ role: string, text: string }[]>([]);
   const audioContextRef = useRef<AudioContext | null>(null);
   const outputAudioContextRef = useRef<AudioContext | null>(null);
   const sessionRef = useRef<any>(null);
   const nextStartTimeRef = useRef(0);
   const sourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
 
-  // Decoding functions for raw PCM
+  // Manual Base64 Helper (Required by Guidelines)
   const decode = (base64: string) => {
     const binaryString = atob(base64);
     const bytes = new Uint8Array(binaryString.length);
@@ -20,6 +20,14 @@ const LiveAssistant: React.FC = () => {
       bytes[i] = binaryString.charCodeAt(i);
     }
     return bytes;
+  };
+
+  const encode = (bytes: Uint8Array) => {
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
   };
 
   const decodeAudioData = async (data: Uint8Array, ctx: AudioContext, sampleRate: number, numChannels: number) => {
@@ -33,14 +41,6 @@ const LiveAssistant: React.FC = () => {
       }
     }
     return buffer;
-  };
-
-  const encode = (bytes: Uint8Array) => {
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
   };
 
   const startSession = async () => {
@@ -70,19 +70,19 @@ const LiveAssistant: React.FC = () => {
                 data: encode(new Uint8Array(int16.buffer)),
                 mimeType: 'audio/pcm;rate=16000',
               };
-              sessionPromise.then(session => session.sendRealtimeInput({ media: pcmBlob }));
+              sessionPromise.then(session => {
+                if (session) session.sendRealtimeInput({ media: pcmBlob });
+              });
             };
             source.connect(scriptProcessor);
             scriptProcessor.connect(audioContextRef.current!.destination);
           },
           onmessage: async (message) => {
             if (message.serverContent?.outputTranscription) {
-              const text = message.serverContent.outputTranscription.text;
-              setTranscription(prev => [...prev.slice(-4), `Assistant: ${text}`]);
+              setTranscription(prev => [...prev.slice(-5), { role: 'assistant', text: message.serverContent?.outputTranscription?.text || '' }]);
             }
             if (message.serverContent?.inputTranscription) {
-              const text = message.serverContent.inputTranscription.text;
-              setTranscription(prev => [...prev.slice(-4), `You: ${text}`]);
+              setTranscription(prev => [...prev.slice(-5), { role: 'user', text: message.serverContent?.inputTranscription?.text || '' }]);
             }
 
             const base64Audio = message.serverContent?.modelTurn?.parts[0]?.inlineData?.data;
@@ -90,22 +90,25 @@ const LiveAssistant: React.FC = () => {
               const ctx = outputAudioContextRef.current;
               nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
               const audioBuffer = await decodeAudioData(decode(base64Audio), ctx, 24000, 1);
-              const source = ctx.createBufferSource();
-              source.buffer = audioBuffer;
-              source.connect(ctx.destination);
-              source.start(nextStartTimeRef.current);
+              const sourceNode = ctx.createBufferSource();
+              sourceNode.buffer = audioBuffer;
+              sourceNode.connect(ctx.destination);
+              sourceNode.start(nextStartTimeRef.current);
               nextStartTimeRef.current += audioBuffer.duration;
-              sourcesRef.current.add(source);
-              source.onended = () => sourcesRef.current.delete(source);
+              sourcesRef.current.add(sourceNode);
+              sourceNode.onended = () => sourcesRef.current.delete(sourceNode);
             }
 
             if (message.serverContent?.interrupted) {
-              sourcesRef.current.forEach(s => s.stop());
+              sourcesRef.current.forEach(s => { try { s.stop(); } catch(e){} });
               sourcesRef.current.clear();
               nextStartTimeRef.current = 0;
             }
           },
-          onerror: (e) => console.error("Live Error:", e),
+          onerror: (e) => {
+            console.error("Live Error:", e);
+            setIsConnecting(false);
+          },
           onclose: () => {
             setIsActive(false);
             setIsConnecting(false);
@@ -114,7 +117,7 @@ const LiveAssistant: React.FC = () => {
         config: {
           responseModalities: [Modality.AUDIO],
           systemInstruction: 'Anda adalah asisten sains suara yang ramah. Jawablah pertanyaan dengan singkat dan jelas dalam bahasa Indonesia.',
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Puck' } } },
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Zephyr' } } },
           outputAudioTranscription: {},
           inputAudioTranscription: {},
         }
@@ -122,14 +125,15 @@ const LiveAssistant: React.FC = () => {
 
       sessionRef.current = await sessionPromise;
     } catch (err) {
-      console.error(err);
+      console.error("Session Start Fail:", err);
       setIsConnecting(false);
+      alert("Gagal mengakses mikrofon atau memulai sesi AI.");
     }
   };
 
   const stopSession = () => {
     if (sessionRef.current) {
-      sessionRef.current.close();
+      try { sessionRef.current.close(); } catch(e){}
       sessionRef.current = null;
     }
     if (audioContextRef.current) audioContextRef.current.close();
@@ -138,74 +142,72 @@ const LiveAssistant: React.FC = () => {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-20 flex flex-col items-center min-h-[70vh]">
-      <div className="text-center mb-12">
-        <h1 className="text-4xl font-extrabold text-gray-900 mb-4">Live Voice Assistant</h1>
-        <p className="text-gray-600">Bicaralah secara langsung dengan asisten sains kami.</p>
-      </div>
+    <div className="max-w-5xl mx-auto px-4 py-12 flex flex-col h-[75vh] page-enter">
+      <div className="flex-grow bento-card rounded-[4rem] p-12 md:p-20 relative overflow-hidden bg-gray-900 text-white flex flex-col items-center justify-center">
+        <div className="absolute top-0 left-0 w-full h-full bg-[radial-gradient(circle_at_50%_50%,rgba(16,185,129,0.1),transparent_70%)]"></div>
+        
+        <div className="relative z-10 w-full max-w-2xl flex flex-col items-center text-center">
+          <div className="mb-12">
+            <h1 className="text-4xl md:text-5xl font-black mb-4 tracking-tighter">Science Live Assist</h1>
+            <p className="text-emerald-400 font-bold tracking-widest uppercase text-xs">Diskusi Real-time Melalui Suara</p>
+          </div>
 
-      <div className="relative mb-12">
-        <div className={`w-48 h-48 rounded-full flex items-center justify-center transition-all duration-500 ${
-          isActive ? 'bg-emerald-500 shadow-[0_0_50px_rgba(16,185,129,0.5)] scale-110' : 'bg-gray-100'
-        }`}>
-          {isActive ? (
-            <div className="flex space-x-1 items-center">
-              {[1, 2, 3, 4, 5].map(i => (
-                <div key={i} className={`w-1.5 bg-white rounded-full animate-bounce`} style={{ animationDelay: `${i * 0.1}s`, height: `${Math.random() * 40 + 20}px` }}></div>
-              ))}
+          <div className="relative mb-16">
+            <div className={`w-64 h-64 rounded-full border-4 flex items-center justify-center transition-all duration-700 ${
+              isActive ? 'border-emerald-500 scale-110 shadow-[0_0_100px_rgba(16,185,129,0.3)]' : 'border-white/10'
+            }`}>
+              {isActive ? (
+                <div className="flex space-x-2 items-center">
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map(i => (
+                    <div 
+                      key={i} 
+                      className="w-1.5 bg-emerald-500 rounded-full animate-pulse" 
+                      style={{ 
+                        animationDelay: `${i * 0.1}s`, 
+                        height: isActive ? `${20 + Math.random() * 80}px` : '4px' 
+                      }}
+                    ></div>
+                  ))}
+                </div>
+              ) : (
+                <i className={`fas fa-microphone text-6xl ${isConnecting ? 'text-emerald-500 animate-pulse' : 'text-white/20'}`}></i>
+              )}
             </div>
-          ) : (
-            <i className={`fas fa-microphone text-4xl ${isConnecting ? 'text-emerald-400 animate-pulse' : 'text-gray-300'}`}></i>
-          )}
+          </div>
+
+          <div className="w-full space-y-4 mb-16 h-40 overflow-y-auto flex flex-col justify-center">
+            {transcription.length === 0 ? (
+              <p className="text-gray-500 italic">"Tekan tombol di bawah untuk mulai berinteraksi..."</p>
+            ) : (
+              transcription.map((t, i) => (
+                <div key={i} className={`animate-in fade-in slide-in-from-bottom-2 duration-500 ${t.role === 'user' ? 'text-emerald-400 font-bold' : 'text-gray-300'}`}>
+                   {t.role === 'user' ? 'Anda: ' : 'AI: '} {t.text}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-6">
+            <button
+              onClick={isActive ? stopSession : startSession}
+              disabled={isConnecting}
+              className={`px-16 py-6 rounded-[2.5rem] font-black text-xl shadow-2xl transition-all flex items-center space-x-4 ${
+                isActive 
+                  ? 'bg-red-500 text-white hover:bg-red-600' 
+                  : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-emerald-500/20'
+              }`}
+            >
+              {isConnecting ? (
+                <div className="w-6 h-6 border-4 border-white border-t-transparent rounded-full animate-spin"></div>
+              ) : (
+                <>
+                  <i className={`fas ${isActive ? 'fa-stop' : 'fa-play'}`}></i>
+                  <span>{isActive ? 'Akhiri Sesi' : 'Mulai Bicara'}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
-        {isActive && (
-          <div className="absolute inset-0 rounded-full border-4 border-emerald-400 animate-ping opacity-20"></div>
-        )}
-      </div>
-
-      <div className="w-full max-w-lg mb-10">
-        <div className="bg-gray-50 border border-gray-100 rounded-3xl p-6 min-h-[150px] flex flex-col justify-end space-y-2">
-          {transcription.length === 0 ? (
-            <p className="text-gray-400 text-center italic">Klik tombol di bawah untuk mulai berbicara...</p>
-          ) : (
-            transcription.map((t, i) => (
-              <p key={i} className={`text-sm ${t.startsWith('You') ? 'text-emerald-600 font-bold text-right' : 'text-gray-800'}`}>
-                {t}
-              </p>
-            ))
-          )}
-        </div>
-      </div>
-
-      <button
-        onClick={isActive ? stopSession : startSession}
-        disabled={isConnecting}
-        className={`px-12 py-5 rounded-2xl font-bold text-lg shadow-xl transition-all flex items-center space-x-3 ${
-          isActive 
-            ? 'bg-red-500 text-white hover:bg-red-600' 
-            : 'bg-emerald-600 text-white hover:bg-emerald-700 shadow-emerald-200'
-        }`}
-      >
-        {isConnecting ? (
-          <>
-            <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-            <span>Menghubungkan...</span>
-          </>
-        ) : isActive ? (
-          <>
-            <i className="fas fa-stop"></i>
-            <span>Berhenti Diskusi</span>
-          </>
-        ) : (
-          <>
-            <i className="fas fa-play"></i>
-            <span>Mulai Bicara</span>
-          </>
-        )}
-      </button>
-
-      <div className="mt-8 text-sm text-gray-500 text-center">
-        Pastikan mikrofon Anda aktif. Kami menyarankan menggunakan headphone <br/> untuk pengalaman terbaik tanpa gema.
       </div>
     </div>
   );
